@@ -188,6 +188,37 @@ services:
       - mysql:/var/lib/mysql
       - ./env/mysql/:/docker-entrypoint-initdb.d/:ro
 
+  icinga-bootstrap:
+    image: alpine:latest
+    depends_on:
+      - mysql      # Waits for DB to boot
+      - icingaweb    # Waits for Web UI to create tables
+    environment:
+      MYSQL_ROOT_PASSWORD: ${ICINGADB_ROOT_PASSWORD:?Missing root password}
+      ICINGA_API_USER: ${ICINGA_API_USER:?Missing root password}
+      ICINGA_API_PASS: ${ICINGA_API_PASSWORD:?Missing root password}
+    volumes:
+      - icingaweb:/data
+    command: >
+      /bin/sh -c '
+      echo "Installing dependencies..." &&
+      apk add --no-cache mariadb-client php-cli &&
+
+      echo "Waiting 15s for database to initialize..." &&
+      sleep 15 &&
+
+      echo "Generating bcrypt hash for API user..." &&
+      HASH=$$(php -r '\''echo password_hash(getenv("ICINGA_API_PASS"), PASSWORD_BCRYPT);'\'') &&
+
+      echo "Injecting user into Database..." &&
+      mysql -h mysql --skip-ssl -uroot -p"$${MYSQL_ROOT_PASSWORD}" icingaweb -e "INSERT INTO icingaweb_user (name, active, password_hash) VALUES ('\''$${ICINGA_API_USER}'\'', 1, '\''$${HASH}'\'') ON DUPLICATE KEY UPDATE active = 1, password_hash = VALUES(password_hash);" &&
+
+      echo "Injecting API Roles..." &&
+      mkdir -p /data/etc/icingaweb2 &&
+      if ! grep -q "^\[netbox_api\]" /data/etc/icingaweb2/roles.ini 2>/dev/null; then
+        printf "\n[netbox_api]\nusers = \"%s\"\npermissions = \"module/director, director/admin, director/api, director/hosts, director/users, director/deploy\"\n" "$${ICINGA_API_USER}" >> /data/etc/icingaweb2/roles.ini;
+      fi
+      '
 volumes:
   icinga2:
   icingaweb:

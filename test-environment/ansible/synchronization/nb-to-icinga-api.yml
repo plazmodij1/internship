@@ -1,186 +1,198 @@
----
-- name: Sync NetBox devices to Icinga via API (ping-only)
+- name: Sync NetBox devices and contacts to Icinga via Icinga Director
   hosts: localhost
   connection: local
   gather_facts: false
 
   vars:
-    # NetBox
-    nb_url: "{{ lookup('env','NETBOX_API') | default('http://localhost:8000', true) }}"
-    nb_token: "{{ lookup('env','NETBOX_TOKEN') }}"            # or site=DC1, role=Server, etc.
-    netbox_validate_ssl: "{{ lookup('env', 'NETBOX_VALIDATE_SSL') | bool}}"
-    # Icinga API
-    icinga_url: "{{ lookup('env','ICINGA_API_URL') | default('https://localhost:5665', true) }}"
-    icinga_user: "{{ lookup('env','ICINGA_API_USER') }}"
-    icinga_pass: "{{ lookup('env','ICINGA_API_PASS') }}"
-    icinga_verify_ssl: "{{ (lookup('env','ICINGA_VERIFY_SSL') | default('false')) | bool }}"
+    # NetBox Configuration
+    nb_url: "{{ lookup('env','NETBOX_API') }}"
+    nb_token: "{{ lookup('env','NETBOX_TOKEN') }}"
+    netbox_validate_ssl: "{{ lookup('env', 'NETBOX_VALIDATE_SSL') | default('false') | bool }}"
+
+    # Icinga Director API Configuration
+    icinga_director_url: "{{ lookup('env','ICINGA_DIRECTOR_API') }}"
+    icinga_director_user: "{{ lookup('env','ICINGA_DIRECTOR_USER') }}"
+    icinga_director_pass: "{{ lookup('env','ICINGA_DIRECTOR_PASS') }}"
+    icinga_director_verify_ssl: "{{ lookup('env','ICINGA_DIRECTOR_VERIFY_SSL') | default('false') | bool }}"
+
+    # Common tags/flags
     icinga_netbox_flag: true
 
   tasks:
-    - name: Fetch NetBox devices (tagged=monitor)
-      vars:
-        api_filter: "tag={{ tag_filter }}"
+    - name: Fetch all NetBox devices
       set_fact:
         nb_devices: >-
           {{ lookup('netbox.netbox.nb_lookup', 'devices',
                     api_endpoint=nb_url, token=nb_token,
-                    api_filter='cf_monitor=true', validate_certs=netbox_validate_ssl) }}
-    
-    - name: Fetch all contact assignments for all devices
-      set_fact:
-        nb_all_device_contacts: >-
-          {{ lookup('netbox.netbox.nb_lookup', 'contact_assignments',
-                    api_endpoint=nb_url, token=nb_token,
-                    api_filter='object_type=dcim.device', 
                     validate_certs=netbox_validate_ssl) }}
-    
-    - name: Fetch all device contact assignments
-      ansible.builtin.set_fact:
+
+    - name: Fetch all NetBox contacts
+      set_fact:
+        nb_contacts: >-
+          {{ lookup('netbox.netbox.nb_lookup', 'contacts',
+                    api_endpoint=nb_url, token=nb_token,
+                    validate_certs=netbox_validate_ssl) }}
+
+    - name: Fetch all NetBox contact assignments
+      set_fact:
         nb_contact_assignments: >-
-          {{ query('netbox.netbox.nb_lookup', 'contact_assignments',
-                  api_endpoint=nb_url, token=nb_token,
-                  api_filter='object_type=dcim.device', validate_certs=netbox_validate_ssl) }}
+          {{ lookup('netbox.netbox.nb_lookup', 'contact-assignments',
+                    api_endpoint=nb_url, token=nb_token,
+                    api_filter='object_type=dcim.device', validate_certs=netbox_validate_ssl) }}
 
-    - name: Normalize to a list (mapping -> values, list keeps list)
+    - name: Normalize NetBox devices list
       set_fact:
-        nb_list: "{{ (nb_devices.values() | list) if (nb_devices is mapping) else (nb_devices | list) }}"
+        nb_dev_list: "{{ (nb_devices.values() | list) if (nb_devices is mapping) else (nb_devices | list) }}"
 
-    - name: If items are {key,value}, unwrap to just the values
+    - name: Unwrap device values if dictionary mapping
       set_fact:
-        nb_plain: "{{ nb_list | map(attribute='value') | list }}"
-      when: nb_list | length > 0 and (nb_list[0] is mapping) and ('value' in nb_list[0])
+        nb_dev_plain: "{{ nb_dev_list | map(attribute='value') | list }}"
+      when: nb_dev_list | length > 0 and (nb_dev_list[0] is mapping) and ('value' in nb_dev_list[0])
 
-    - name: Else keep nb_list as-is
+    - name: Keep device list as-is otherwise
       set_fact:
-        nb_plain: "{{ nb_list }}"
-      when: not (nb_list | length > 0 and (nb_list[0] is mapping) and ('value' in nb_list[0]))
+        nb_dev_plain: "{{ nb_dev_list }}"
+      when: not (nb_dev_list | length > 0 and (nb_dev_list[0] is mapping) and ('value' in nb_dev_list[0]))
 
-    - name: Start an empty desired_hosts list
-      set_fact:
-        desired_hosts: []
+    # -------- ENSURE ICINGA DIRECTOR TEMPLATES EXIST --------
 
-    - name: Build desired_hosts from NetBox devices with primary IPv4
+    - name: Ensure base generic-host template exists in Director
+      telekom_mms.icinga_director.icinga_host_template:
+        url: "{{ icinga_director_url }}"
+        url_username: "{{ icinga_director_user }}"
+        url_password: "{{ icinga_director_pass }}"
+        validate_certs: "{{ icinga_director_verify_ssl }}"
+        state: present
+        object_name: "netbox-generic-host"
+        check_command: "hostalive"
+
+    # -------- SYNC CONTACTS AS ICINGA USERS --------
+
+    - name: Normalize NetBox contacts list
       set_fact:
-        desired_hosts: "{{ desired_hosts + [ {
+        nb_contact_list: "{{ (nb_contacts.values() | list) if (nb_contacts is mapping) else (nb_contacts | list) }}"
+
+    - name: Unwrap contact values if mapping
+      set_fact:
+        nb_contact_plain: "{{ nb_contact_list | map(attribute='value') | list }}"
+      when: nb_contact_list | length > 0 and (nb_contact_list[0] is mapping) and ('value' in nb_contact_list[0])
+
+    - name: Keep contact list as-is otherwise
+      set_fact:
+        nb_contact_plain: "{{ nb_contact_list }}"
+      when: not (nb_contact_list | length > 0 and (nb_contact_list[0] is mapping) and ('value' in nb_contact_list[0]))
+
+    - name: Ensure Icinga User objects exist for NetBox contacts
+      telekom_mms.icinga_director.icinga_user:
+        url: "{{ icinga_director_url }}"
+        url_username: "{{ icinga_director_user }}"
+        url_password: "{{ icinga_director_pass }}"
+        validate_certs: "{{ icinga_director_verify_ssl }}"
+        state: present
+        object_name: "{{ item.name | regex_replace('[^a-zA-Z0-9_]', '_') }}"
+        email: "{{ item.email | default(omit) }}"
+        disabled: false
+      loop: "{{ nb_contact_plain }}"
+      when: nb_contact_plain is defined and nb_contact_plain | length > 0
+
+    # -------- PROCESS DESIRED HOSTS & STATE MATRIX --------
+
+    - name: Initialize processed_devices list
+      ansible.builtin.set_fact:
+        processed_devices: []
+
+    - name: Build processed device list with monitor and status flags
+      ansible.builtin.set_fact:
+        processed_devices: "{{ processed_devices + [{
           'name': item.name,
-          'address': (item.primary_ip4.address | split('/') | first)
-          } ] }}"
-      loop: "{{ nb_plain }}"
-      when: item.primary_ip4 is defined and item.primary_ip4
+          'address': (item.primary_ip4.address | split('/') | first) if (item.primary_ip4 is defined and item.primary_ip4) else '',
+          'monitor': (item.custom_fields.monitor | default(false) | bool),
+          'status': (item.custom_fields.status | default(false) | bool)
+          }] }}"
+      loop: "{{ nb_dev_plain }}"
+      when: item.name is defined and item.name
 
-    - name: Show the desired_hosts list
+    - name: Show processed devices desired state
       debug:
-        var: desired_hosts
+        var: processed_devices
 
-    - name: Get contact assignments for a specific device
-      ansible.builtin.uri:
-        url: "{{ nb_url }}/api/tenancy/contact-assignments/?object_type=dcim.device&object_id={{ device_id }}"
-        method: GET
-        headers:
-          Authorization: "Token {{ nb_token }}"
-        return_content: yes
-        validate_certs: "{{ netbox_validate_ssl }}"
-      register: device_contacts
+    - name: Upsert active hosts (monitor True, status True)
+      telekom_mms.icinga_director.icinga_host:
+        url: "{{ icinga_director_url }}"
+        url_username: "{{ icinga_director_user }}"
+        url_password: "{{ icinga_director_pass }}"
+        validate_certs: "{{ icinga_director_verify_ssl }}"
+        state: present
+        object_name: "{{ item.name }}"
+        imports:
+          - "netbox-generic-host"
+        address: "{{ item.address }}"
+        disabled: false
+        vars:
+          netbox: true
+      loop: "{{ processed_devices }}"
+      when: item.monitor and item.status and item.address != ''
 
-    - name: Show the contacts
-      ansible.builtin.debug:
-        var: device_contacts.json.results
+    - name: Upsert disabled/muted hosts (monitor True, status False)
+      telekom_mms.icinga_director.icinga_host:
+        url: "{{ icinga_director_url }}"
+        url_username: "{{ icinga_director_user }}"
+        url_password: "{{ icinga_director_pass }}"
+        validate_certs: "{{ icinga_director_verify_ssl }}"
+        state: present
+        object_name: "{{ item.name }}"
+        imports:
+          - "netbox-generic-host"
+        address: "{{ item.address }}"
+        disabled: true
+        vars:
+          netbox: true
+      loop: "{{ processed_devices }}"
+      when: item.monitor and not item.status and item.address != ''
 
-    # -------- IDPOTENT UPSERT (GET -> POST or PUT) --------
-
-    - name: Check if host exists
-      when: desired_hosts | length > 0
-      loop: "{{ desired_hosts }}"
-      loop_control:
-        label: "exists? {{ item.name }}"
-      uri:
-        url: "{{ icinga_url }}/v1/objects/hosts/{{ item.name }}"
-        method: GET
-        user: "{{ icinga_user }}"
-        password: "{{ icinga_pass }}"
+    - name: Get existing hosts from Icinga Director
+      telekom_mms.icinga_director.icinga_host_info:
+        url: "{{ icinga_director_url }}"
+        url_username: "{{ icinga_director_user }}"
+        url_password: "{{ icinga_director_pass }}"
+        validate_certs: "{{ icinga_director_verify_ssl }}"
         force_basic_auth: true
-        headers:
-          Accept: application/json
-        validate_certs: "{{ icinga_verify_ssl }}"
-        return_content: true
-        status_code: [200, 404]
-      register: host_exists
+        resolved: true
+      register: existing_director_hosts
 
-    - name: Print the raw contents of the registered variable
-      debug:
-        var: host_exists
+    - name: Filter existing NetBox-derived host names
+      ansible.builtin.set_fact:
+        existing_netbox_hosts: >-
+          {{
+            existing_director_hosts.objects | default([])
+            | selectattr('vars', 'defined')
+            | selectattr('vars.netbox', 'defined')
+            | selectattr('vars.netbox', 'equalto', true)
+            | map(attribute='object_name')
+            | list
+          }}
 
-    - name: Create host (PUT) when it does not exist
-      when:
-        - host_exists is defined
-        - host_exists.results is defined
-      loop: "{{ host_exists.results | selectattr('status','equalto',404) | map(attribute='item') | list }}"
-      loop_control:
-        label: "create {{ item.name }} -> {{ item.address }}"
-      uri:
-        url: "{{ icinga_url }}/v1/objects/hosts/{{ item.name }}"
-        method: PUT
-        user: "{{ icinga_user }}"
-        password: "{{ icinga_pass }}"
+    - name: Determine hosts to delete (monitor False or removed from NetBox)
+      ansible.builtin.set_fact:
+        hosts_to_delete: "{{ existing_netbox_hosts | difference(processed_devices | selectattr('monitor', 'equalto', true) | map(attribute='name') | list) }}"
+
+    - name: Delete stale or unmonitored hosts from Icinga Director
+      telekom_mms.icinga_director.icinga_host:
+        url: "{{ icinga_director_url }}"
+        url_username: "{{ icinga_director_user }}"
+        url_password: "{{ icinga_director_pass }}"
+        validate_certs: "{{ icinga_director_verify_ssl }}"
         force_basic_auth: true
-        headers:
-          Accept: application/json
-        body_format: json
-        validate_certs: "{{ icinga_verify_ssl }}"
-        return_content: true
-        body:
-          attrs:
-            check_command: "hostalive"
-            address: "{{ item.address }}"
-            vars:
-              netbox: "{{ icinga_netbox_flag }}"
-        status_code: [200]
-      register: creates
-      changed_when: >
-        creates.json is defined and
-        ('results' in creates.json) and
-        (creates.json.results | map(attribute='status') | map('lower') | select('search','created') | list | length) > 0
+        state: absent
+        object_name: "{{ item }}"
+      loop: "{{ hosts_to_delete }}"
+      when: hosts_to_delete | length > 0
 
-    - name: Get existing Icinga hosts that came from NetBox
-      uri:
-        url: "{{ icinga_url }}/v1/objects/hosts?filter=host.vars.netbox==true"
-        method: GET
-        user: "{{ icinga_user }}"
-        password: "{{ icinga_pass }}"
-        force_basic_auth: true
-        headers:
-          Accept: application/json
-        validate_certs: "{{ icinga_verify_ssl }}"
-        return_content: true
-      register: existing_resp
+    - name: Trigger Director Configuration Deployment
+      telekom_mms.icinga_director.icinga_deploy:
+        url: "{{ icinga_director_url }}"
+        url_username: "{{ icinga_director_user }}"
+        url_password: "{{ icinga_director_pass }}"
+        validate_certs: "{{ icinga_director_verify_ssl }}"
 
-    - name: Parse existing NetBox-derived host names
-      set_fact:
-        existing_netbox_hosts: "{{ (existing_resp.json.results | default([])) | map(attribute='name') | list }}"
-
-    - name: Compute hosts to delete (in Icinga but not in NetBox anymore)
-      set_fact:
-        to_delete: "{{ existing_netbox_hosts | difference(desired_hosts | map(attribute='name') | list) }}"
-
-    - name: Delete stale NetBox-derived hosts from Icinga
-      when: to_delete | length > 0
-      loop: "{{ to_delete }}"
-      loop_control:
-        label: "{{ item }}"
-      uri:
-        url: "{{ icinga_url }}/v1/objects/hosts/{{ item }}"
-        method: POST
-        user: "{{ icinga_user }}"
-        password: "{{ icinga_pass }}"
-        force_basic_auth: true
-        headers:
-          Accept: application/json
-        validate_certs: "{{ icinga_verify_ssl }}"
-        body_format: json
-        body:
-          attrs:
-            vars.disabled: true
-            enable_active_checks: false
-            enable_notifications: false
-        return_content: true
-        status_code: [200, 404]
+      

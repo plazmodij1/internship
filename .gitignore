@@ -1,0 +1,27 @@
+postgres-data/
+icinga-data/
+
+logs/
+
+
+# Ignore Obsidian local workspace state and caches
+notes/.obsidian/*
+
+# Optional: keep shared Obsidian configuration & CSS snippets
+!notes/.obsidian/app.json
+!notes/.obsidian/appearance.json
+!notes/.obsidian/core-plugins.json
+!notes/.obsidian/community-plugins.json
+!notes/.obsidian/hotkeys.json
+!notes/.obsidian/snippets/
+notes/.obsidian/snippets/*.tmp
+
+#Ignore 
+test-environment/netbox/netbox-redis-data/
+test-environment/netbox/netbox-postgres/
+test-environment/netbox/netbox-redis-cache-data/
+test-environment/netbox/netbox-media-files/
+test-environment/icinga/mysql/
+test-environment/icinga/icingaweb/
+
+
