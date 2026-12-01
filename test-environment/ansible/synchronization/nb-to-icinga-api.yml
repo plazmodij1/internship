@@ -21,38 +21,28 @@
   tasks:
     - name: Fetch all NetBox devices
       set_fact:
-        nb_devices: >-
-          {{ lookup('netbox.netbox.nb_lookup', 'devices',
+        nb_dev_plain: >-
+          {{ query('netbox.netbox.nb_lookup', 'devices',
                     api_endpoint=nb_url, token=nb_token,
-                    validate_certs=netbox_validate_ssl) }}
+                    validate_certs=netbox_validate_ssl)
+            | map(attribute='value') | list }}
 
     - name: Fetch all NetBox contacts
       set_fact:
-        nb_contacts: >-
-          {{ lookup('netbox.netbox.nb_lookup', 'contacts',
+        nb_contact_plain: >-
+          {{ query('netbox.netbox.nb_lookup', 'contacts',
                     api_endpoint=nb_url, token=nb_token,
-                    validate_certs=netbox_validate_ssl) }}
+                    validate_certs=netbox_validate_ssl)
+            | map(attribute='value') | list }}
 
     - name: Fetch all NetBox contact assignments
       set_fact:
         nb_contact_assignments: >-
-          {{ lookup('netbox.netbox.nb_lookup', 'contact-assignments',
+          {{ query('netbox.netbox.nb_lookup', 'contact-assignments',
                     api_endpoint=nb_url, token=nb_token,
-                    api_filter='object_type=dcim.device', validate_certs=netbox_validate_ssl) }}
-
-    - name: Normalize NetBox devices list
-      set_fact:
-        nb_dev_list: "{{ (nb_devices.values() | list) if (nb_devices is mapping) else (nb_devices | list) }}"
-
-    - name: Unwrap device values if dictionary mapping
-      set_fact:
-        nb_dev_plain: "{{ nb_dev_list | map(attribute='value') | list }}"
-      when: nb_dev_list | length > 0 and (nb_dev_list[0] is mapping) and ('value' in nb_dev_list[0])
-
-    - name: Keep device list as-is otherwise
-      set_fact:
-        nb_dev_plain: "{{ nb_dev_list }}"
-      when: not (nb_dev_list | length > 0 and (nb_dev_list[0] is mapping) and ('value' in nb_dev_list[0]))
+                    api_filter='object_type=dcim.device',
+                    validate_certs=netbox_validate_ssl)
+            | map(attribute='value') | list }}
 
     # -------- ENSURE ICINGA DIRECTOR TEMPLATES EXIST --------
 
@@ -66,21 +56,7 @@
         object_name: "netbox-generic-host"
         check_command: "hostalive"
 
-    # -------- SYNC CONTACTS AS ICINGA USERS --------
-
-    - name: Normalize NetBox contacts list
-      set_fact:
-        nb_contact_list: "{{ (nb_contacts.values() | list) if (nb_contacts is mapping) else (nb_contacts | list) }}"
-
-    - name: Unwrap contact values if mapping
-      set_fact:
-        nb_contact_plain: "{{ nb_contact_list | map(attribute='value') | list }}"
-      when: nb_contact_list | length > 0 and (nb_contact_list[0] is mapping) and ('value' in nb_contact_list[0])
-
-    - name: Keep contact list as-is otherwise
-      set_fact:
-        nb_contact_plain: "{{ nb_contact_list }}"
-      when: not (nb_contact_list | length > 0 and (nb_contact_list[0] is mapping) and ('value' in nb_contact_list[0]))
+    # -------- ENSURE ICINGA USERS EXIST --------
 
     - name: Ensure Icinga User objects exist for NetBox contacts
       telekom_mms.icinga_director.icinga_user:
@@ -195,3 +171,12 @@
         url_password: "{{ icinga_director_pass }}"
         validate_certs: "{{ icinga_director_verify_ssl }}"
     
+    - name: Log reconciliation summary
+      ansible.builtin.debug:
+        msg: >-
+          RECONCILIATION_SUMMARY:
+          total={{ processed_devices | length }}
+          active={{ processed_devices | selectattr('monitor', 'equalto', true) | selectattr('status', 'equalto', true) | selectattr('address', 'ne', '') | list | length }}
+          muted={{ processed_devices | selectattr('monitor', 'equalto', true) | selectattr('status', 'equalto', false) | selectattr('address', 'ne', '') | list | length }}
+          deleted={{ hosts_to_delete | length }}
+          deleted_hosts={{ hosts_to_delete | join(',') | default('none', true) }}
