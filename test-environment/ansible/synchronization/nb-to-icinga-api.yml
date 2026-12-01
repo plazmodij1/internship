@@ -194,5 +194,4 @@
         url_username: "{{ icinga_director_user }}"
         url_password: "{{ icinga_director_pass }}"
         validate_certs: "{{ icinga_director_verify_ssl }}"
-
-      
+    

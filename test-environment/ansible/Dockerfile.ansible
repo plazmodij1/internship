@@ -6,7 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/*
 
 # Instaliraj Ansible i libove za netbox collection
-RUN pip install --no-cache-dir "ansible==9.*" FLask pynetbox requests
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 # postavi collections u shared path
 # (COPY the requirements file into the image so builds are reproducible)
@@ -17,9 +18,10 @@ RUN ansible-galaxy collection install -r /tmp/collections.yml -p /usr/share/ansi
 WORKDIR /work
 
 # Pomoćni default env
-ENV ANSIBLE_STDOUT_CALLBACK=debug \
+ENV ANSIBLE_STDOUT_CALLBACK=default \
+    ANSIBLE_CALLBACK_RESULT_FORMAT=yaml \
     ANSIBLE_DEPRECATION_WARNINGS=False \
-    ANSIBLE_COLLECTIONS_PATHS=/usr/share/ansible/collections
+    ANSIBLE_COLLECTIONS_PATH=/usr/share/ansible/collections
 
  EXPOSE 5000
 

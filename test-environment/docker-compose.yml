@@ -27,13 +27,16 @@ services:
       - ./ansible/.env
     volumes:
       - ./ansible/synchronization:/work:ro
-    command: ["python", "/work/receiver.py"]
+    command: ["gunicorn", "-w", "1", "--threads", "4", "-b", "0.0.0.0:5000", "--access-logfile", "-", "receiver:app"]
     restart: unless-stopped
     networks:
       - public
   https-proxy:
     #make sure proxy boots up after netbox and icinga are done booting up
     image: nginx:latest
+    depends_on:
+      netbox:
+        condition: service_healthy
     ports:
       - 443:443
     volumes:

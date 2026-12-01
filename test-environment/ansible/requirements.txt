@@ -1,0 +1,5 @@
+ansible-core==2.16.* 
+FLask 
+pynetbox 
+requests
+gunicorn
